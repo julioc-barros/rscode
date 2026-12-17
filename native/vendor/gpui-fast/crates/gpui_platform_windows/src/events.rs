@@ -2040,6 +2040,31 @@ mod tests {
     };
 
     #[test]
+    fn modified_numpad_digits_keep_their_key_identity() {
+        use gpui::Modifiers;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_0, VK_NUMPAD0};
+
+        for digit in 0..10 {
+            let numpad = VIRTUAL_KEY(VK_NUMPAD0.0 + digit);
+            for modifiers in [
+                Modifiers { control: true, ..Default::default() },
+                Modifiers { alt: true, ..Default::default() },
+                Modifiers { platform: true, ..Default::default() },
+            ] {
+                let (stroke, _) = super::parse_normal_key(numpad, LPARAM(0), modifiers).unwrap();
+                assert_eq!(stroke.key, format!("numpad{digit}"));
+                assert_eq!(stroke.modifiers, modifiers);
+            }
+            let (plain, _) = super::parse_normal_key(numpad, LPARAM(0), Modifiers::default()).unwrap();
+            assert_eq!(plain.key, digit.to_string());
+            let top_row = VIRTUAL_KEY(VK_0.0 + digit);
+            let ctrl = Modifiers { control: true, ..Default::default() };
+            let (regular, _) = super::parse_normal_key(top_row, LPARAM(0), ctrl).unwrap();
+            assert_eq!(regular.key, digit.to_string());
+        }
+    }
+
+    #[test]
     fn test_hidden_titlebar_suppresses_native_titlebar_getobject() {
         let sign_extended = LPARAM(OBJID_TITLEBAR.0 as isize);
         assert_eq!(
