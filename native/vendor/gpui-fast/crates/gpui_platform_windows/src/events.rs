@@ -1826,7 +1826,12 @@ fn parse_normal_key(
 ) -> Option<(Keystroke, bool)> {
     let (key_char, prefer_character_input) = process_key(vkey, lparam.hiword());
 
-    let key = parse_immutable(vkey).or_else(|| {
+    // with Ctrl/Alt/Win a numpad digit is `numpadN` (VS Code's ctrl+numpad0 is not ctrl+0); plain it still types.
+    let numpad = match vkey.0 {
+        0x60..=0x69 if modifiers.control || modifiers.alt || modifiers.platform => Some(format!("numpad{}", vkey.0 - 0x60)),
+        _ => None,
+    };
+    let key = numpad.or_else(|| parse_immutable(vkey)).or_else(|| {
         let scan_code = lparam.hiword() & 0xFF;
         get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
     })?;
