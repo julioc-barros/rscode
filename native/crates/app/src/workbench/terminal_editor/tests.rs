@@ -189,6 +189,11 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    // The measures below are the 12px terminal font of macOS; elsewhere the default is 14px.
+    workbench.update(cx, |workbench, _| {
+        workbench.pin_editor_font();
+        workbench.update_setting("terminal.integrated.fontSize", serde_json::json!(12));
+    });
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
