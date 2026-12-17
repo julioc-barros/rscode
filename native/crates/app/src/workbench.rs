@@ -1331,6 +1331,8 @@ impl Workbench {
 
     /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
     pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // with the focus in the Output panel's editor the file opened inside the Output view; a file opens in an editor group.
+        self.leave_panel_group();
         let revealed = self.reveal_group(&Value::Null, |editor| editor.document().is(scheme, &path));
         if revealed.is_none() && self.enter_modal_group_for_all(window, cx) {
             return self.open_file_in_active_group(scheme, path, pinned, window, cx);
@@ -1350,8 +1352,8 @@ impl Workbench {
     }
 
     pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The group of a side by side editor opens the file, not its secondary side's.
-        self.leave_side_group();
+        // The group of a side by side editor opens the file, not its secondary side's; nor does the panel's editor.
+        self.leave_panel_group();
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
@@ -2257,7 +2259,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         let mode = workbench.list_click_mode();
-                        let multi_select = if mode.alt_multi_select { modifiers.alt } else { modifiers.platform };
+                        let multi_select = mode.multi_select(modifiers);
                         let double_click = event.click_count() == 2;
                         window.focus(&workbench.explorer.focus.clone(), cx);
                         let tree = workbench.folder.as_mut().expect("rows exist only with a folder");
