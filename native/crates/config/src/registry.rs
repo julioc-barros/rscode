@@ -709,10 +709,12 @@ mod tests {
     fn the_font_defaults_follow_the_platform() {
         let registry = Registry::with_extensions(&[]);
         let default = |key: &str| registry.properties[key].default_default.clone().unwrap();
-        let (family, size) = match () {
-            _ if cfg!(target_os = "macos") => ("Menlo, Monaco, 'Courier New', monospace", 12),
-            _ if cfg!(windows) => ("Consolas, 'Courier New', monospace", 14),
-            _ => ("'Droid Sans Mono', monospace", 14),
+        let (family, size) = if cfg!(target_os = "macos") {
+            ("Menlo, Monaco, 'Courier New', monospace", 12)
+        } else if cfg!(windows) {
+            ("Consolas, 'Courier New', monospace", 14)
+        } else {
+            ("'Droid Sans Mono', monospace", 14)
         };
         assert_eq!((default("editor.fontFamily"), default("editor.fontSize"), default("terminal.integrated.fontSize")), (json!(family), json!(size), json!(size)));
         let notebook = &registry.properties["notebook.editorOptionsCustomizations"].schema["allOf"][0]["properties"];
