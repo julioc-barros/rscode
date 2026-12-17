@@ -476,6 +476,8 @@ impl WindowsPlatform {
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let fast_frame_wake =
             crate::fast::frame_schedule::frame_wake(&self.inner.state.draw_coordinator);
+        // a window that is not presentable yet keeps its request pending; wake the worker again later.
+        let retry_wake = fast_frame_wake.clone();
 
         self.foreground_executor
             .background_executor()
@@ -503,6 +505,7 @@ impl WindowsPlatform {
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
                     };
+                    let mut retry_later = false;
                     for hwnd in all_windows.read().iter() {
                         let presentable = is_window_presentable(hwnd.as_raw());
                         if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
@@ -522,6 +525,11 @@ impl WindowsPlatform {
                             // promises, so don't latch a signal or invalidate it.
                             // The first vsync that finds it presentable does both.
                             hwnd.frame_signal.take();
+                            // The request stays pending, and a pending request never wakes the worker again:
+                            // without a retry the window stays frozen after it becomes visible.
+                            if hwnd.fast_frame_request.is_pending() {
+                                retry_later = true;
+                            }
                             continue;
                         }
                         if !crate::fast::frame_schedule::take_request(
@@ -540,6 +548,10 @@ impl WindowsPlatform {
                             #[cfg(test)]
                             crate::fast::native_tests::paint_invalidated(hwnd.as_raw());
                         }
+                    }
+                    if retry_later {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        retry_wake.request();
                     }
                 }
             })

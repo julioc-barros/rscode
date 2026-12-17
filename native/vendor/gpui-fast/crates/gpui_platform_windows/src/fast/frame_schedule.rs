@@ -82,6 +82,11 @@ impl FrameRequest {
         }
     }
 
+    /// Whether a request is waiting for the worker to take it.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     /// Starts scheduling after the window is added to the worker's tracked list.
     pub(crate) fn start(&self) {
         // A creation-time request may have woken the worker before registration.
