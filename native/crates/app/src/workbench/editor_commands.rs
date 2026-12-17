@@ -246,6 +246,8 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.insertFinalNewLine", |workbench, _, _, cx| workbench.run_on_active_editor(OpenEditor::insert_final_new_line, cx));
+        // `workbench.action.focusSideBar` (ctrl+0) was bound but not registered: it shows the Explorer.
+        self.commands.register("workbench.action.focusSideBar", |workbench, _, window, cx| workbench.execute_command("workbench.view.explorer", vec![], window, cx));
         let zooms: [(&str, fn(f32) -> f32); 3] = [
             ("editor.action.fontZoomIn", |level| level + 1.),
             ("editor.action.fontZoomOut", |level| level - 1.),
