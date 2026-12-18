@@ -478,6 +478,15 @@ impl TextSystem {
 
     /// Get the advance width for the given character, in the given font and size.
     pub fn advance(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>> {
+        let mut size = self.advance_unrounded(font_id, font_size, ch)?;
+        // Only the editor's monospace measurement rounds (the layout rounds monospace runs only).
+        if self.platform_text_system.is_monospace(font_id) {
+            size.width = Pixels(round_advance_to_device(size.width.0));
+        }
+        Ok(size)
+    }
+
+    fn advance_unrounded(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>> {
         let glyph_id = self
             .platform_text_system
             .glyph_for_char(font_id, ch)
@@ -1744,4 +1753,19 @@ mod missing_glyph_tests {
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
     }
+}
+
+// #KROPNEUS: like Chromium without subpixel positioning (VS Code on Windows), every glyph advance is a whole number
+// of device pixels, so the editor's character cell is as wide as VS Code's. 0 turns it off.
+static ADVANCE_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Sets the device scale (device pixels per logical pixel) glyph advances are rounded to; 0 turns the rounding off.
+pub fn set_advance_rounding_scale(scale: f32) {
+    ADVANCE_SCALE_BITS.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `width` (logical pixels) rounded to whole device pixels at the scale set, unchanged when none is set.
+pub fn round_advance_to_device(width: f32) -> f32 {
+    let scale = f32::from_bits(ADVANCE_SCALE_BITS.load(std::sync::atomic::Ordering::Relaxed));
+    if scale > 0. && width > 0. { ((width * scale).round().max(1.)) / scale } else { width }
 }

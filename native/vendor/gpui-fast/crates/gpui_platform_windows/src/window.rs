@@ -142,6 +142,7 @@ impl WindowsWindowState {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
             monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_zoom()
         };
+        gpui::set_advance_rounding_scale(scale_factor);
         let origin = logical_point(
             client_bounds.origin.x.0 as f32,
             client_bounds.origin.y.0 as f32,

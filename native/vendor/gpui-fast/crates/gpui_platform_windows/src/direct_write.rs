@@ -212,6 +212,10 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         self.state.read().glyph_for_char(font_id, ch)
     }
 
+    fn is_monospace(&self, font_id: FontId) -> bool {
+        unsafe { self.state.read().fonts[font_id.0].font_face.IsMonospacedFont() }.as_bool()
+    }
+
     fn glyph_raster_bounds(
         &self,
         params: &RenderGlyphParams,
@@ -1565,6 +1569,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             }
         } else {
             let face_info = &context.text_system.fonts[font_id.0].face_info;
+            // #KROPNEUS: whole-pixel advances only for monospace (editor) fonts; proportional UI text keeps its metrics.
+            let round_advances = unsafe { context.text_system.fonts[font_id.0].font_face.IsMonospacedFont() }.as_bool();
             let glyph_ids = unsafe {
                 slice_from_nullable(
                     glyphrun.glyphIndices,
@@ -1605,7 +1611,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             let glyphs = glyph_ids.iter().enumerate().map(|(glyph_idx, glyph_id)| {
                 let id = GlyphId(*glyph_id as u32);
                 let is_emoji = face_info.is_color_glyph(id);
-                let glyph_advance = glyph_advances[glyph_idx];
+                let glyph_advance = if round_advances { gpui::round_advance_to_device(glyph_advances[glyph_idx]) } else { glyph_advances[glyph_idx] };
                 let offset = glyph_offsets[glyph_idx];
                 let x = if is_rtl {
                     baselineoriginx - advance - glyph_advance - offset.advanceOffset

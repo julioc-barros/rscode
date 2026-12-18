@@ -938,6 +938,7 @@ impl WindowsWindowInner {
         let is_maximized = self.state.is_maximized();
         let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32 * crate::window::ui_zoom();
         self.state.scale_factor.set(new_scale_factor);
+        gpui::set_advance_rounding_scale(new_scale_factor);
         #[cfg(feature = "d3d11")]
         gpui_renderer_d3d11::fast::release_tiles(&mut self.state.renderer.borrow_mut());
         self.state
