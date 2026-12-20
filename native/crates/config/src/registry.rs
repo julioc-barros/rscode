@@ -160,6 +160,10 @@ impl Registry {
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
             apply_platform_font_defaults(&mut settings);
+            // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`, and the macOS dump holds the 'off'.
+            if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
+                schema["default"] = json!("on");
+            }
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
         for (key, default) in [
@@ -571,11 +575,8 @@ impl Registry {
         if let Some(model) = &self.cached_default_model {
             return (**model).clone();
         }
-        let mut model = ConfigurationModel::default();
-        for key in self.keys.iter() {
-            model.set_value(key, self.properties[key].default.clone());
-        }
-        model
+        // configurations.ts resetConfigurationModel uses Object.keys. insert already keeps this list unique.
+        ConfigurationModel::from_unique_keys(&self.keys, |key| self.properties[key].default.clone())
     }
 
     /// Precomputed `config.*` context keys for `default_model()`, when cached.
@@ -729,6 +730,15 @@ mod tests {
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
     }
 
+    /// desktop.contribution.ts: `window.openWithoutArgumentsInNewWindow` defaults to `isMacintosh ? 'off' : 'on'`; on
+    /// Linux a second launch without arguments (the dock's New Window) must open a window, not focus the last one.
+    #[test]
+    fn a_second_launch_without_arguments_opens_a_window_except_on_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
+        assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
+    }
+
     #[test]
     fn the_folding_range_provider_setting_lists_the_extensions_with_code() {
         let css = json!({ "name": "css-language-features", "displayName": "CSS", "description": "css", "main": "a", "categories": ["Programming Languages"] });
@@ -803,6 +813,29 @@ mod tests {
         let properties = json!({ "app": { "type": "string", "default": "a", "scope": "application" }, "win": { "type": "string", "default": "a" } });
         let registry = registry(properties, &[json!({ "app": "b", "win": "b" })]);
         assert_eq!((&registry.property("app").unwrap().default, &registry.property("win").unwrap().default), (&json!("a"), &json!("b")));
+    }
+
+    #[test]
+    fn default_model_matches_set_value_in_registration_order() {
+        let mut registry = Registry::default();
+        registry.register_core_properties(&json!({
+            "z": { "default": 1 },
+            "z.child": { "default": 2 },
+            "editor.tabSize": { "default": 4 },
+            "[rust][js]": { "default": { "editor.tabSize": 2 } },
+            "[rust]": { "default": { "editor.tabSize": 3 } }
+        }));
+        registry.register_core_properties(&json!({ "z": { "default": 5 } }));
+        registry.finish();
+        let mut reference = ConfigurationModel::default();
+        for key in registry.keys() {
+            reference.set_value(key, registry.properties[key].default.clone());
+        }
+        let model = registry.default_model();
+        assert_eq!(model.to_json().to_string(), reference.to_json().to_string());
+        assert_eq!(model.get_value(Some("z")), Some(json!(5)));
+        assert_eq!(model.get_value(Some("z.child")), None);
+        assert_eq!(model.get_override_value(Some("editor.tabSize"), "rust"), Some(json!(3)));
     }
 
     /// configurations.test.ts `DefaultConfiguration` cases without events: the port builds the registry once per

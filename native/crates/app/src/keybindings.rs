@@ -29,6 +29,20 @@ pub enum Os {
     Linux,
 }
 
+/// The modifier `ctrlCmd` names on `os`: Cmd on macOS, Ctrl elsewhere. GPUI's `platform` is the Super or Windows key there.
+pub fn ctrl_cmd(os: Os, modifiers: gpui::Modifiers) -> bool {
+    match os {
+        Os::Macintosh => modifiers.platform,
+        Os::Windows | Os::Linux => modifiers.control,
+    }
+}
+
+/// The key `ctrl_cmd` answers to on this build's OS, held alone.
+#[cfg(test)]
+pub fn ctrl_cmd_key() -> gpui::Modifiers {
+    if OS == Os::Macintosh { gpui::Modifiers::command() } else { gpui::Modifiers::control() }
+}
+
 /// platform.ts `OS`: this build's, Linux for every OS that is neither macOS nor Windows.
 pub const OS: Os = if cfg!(target_os = "macos") {
     Os::Macintosh
@@ -890,13 +904,13 @@ pub fn user_settings_fuzzy_equals(a: &str, b: &str) -> bool {
 /// preferences.contribution.ts gives `editor.action.defineKeybinding` the condition
 /// `resource == <the profile's keybindings.json>`; the reference's exports froze the exporting profile's temp file in
 /// it, so the port puts its own user keybindings.json URI in its place.
-pub fn with_keybindings_resource(when: Option<Expr>, resource: &str) -> Option<Expr> {
-    const FILE: &str = "/User/keybindings.json'";
-    let serialized = when?.serialize();
-    let Some(start) = serialized.find("'vscode-userdata:") else { return Expr::deserialize(&serialized) };
-    let Some(length) = serialized[start..].find(FILE) else { return Expr::deserialize(&serialized) };
-    let end = start + length + FILE.len();
-    Expr::deserialize(&format!("{}'{resource}'{}", &serialized[..start], &serialized[end..]))
+pub fn with_keybindings_resource(when: &mut Option<Expr>, resource: &str) -> bool {
+    let Some(Expr::Equals(key, Value::String(uri))) = when else { return false };
+    if key != "resource" || !uri.starts_with("vscode-userdata:") || !uri.ends_with("/User/keybindings.json") || uri == resource {
+        return false;
+    }
+    resource.clone_into(uri);
+    true
 }
 
 /// One `{ key, command, when, args }` rule of keybindings.json or the default table.

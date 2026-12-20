@@ -559,7 +559,11 @@ impl Workbench {
         if !part("fragment").is_empty() {
             url += &format!("#{}", part("fragment"));
         }
-        let source = PathBuf::from(part("path"));
+        let source = PathBuf::from(match part("path") {
+            path if cfg!(windows) && scheme == "file" && part("authority").is_empty()
+                && matches!(path.as_bytes(), [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic()) => crate::uri::fs_path("file", "", &path),
+            path => path,
+        });
         let download = cx.background_executor().spawn(async move {
             if scheme != "file" {
                 return exthost::request::download(&url, &target).map_err(|error| format!("{error:#}"));
@@ -715,12 +719,17 @@ impl Workbench {
             Ok(themes) => self.color_themes = themes,
             Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),
         }
+        self.theme.set_extension_colors(&running);
         self.set_tree_views(&running, cx);
         crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
         self.extensions = running;
         // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
+        let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);
+        if self.theme.settings_id == previous_theme {
+            self.customize_theme();
+        }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();
         self.refresh_extensions_views(cx);
