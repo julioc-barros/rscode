@@ -466,3 +466,18 @@ fn a_wrapped_segment_past_the_last_token_keeps_a_minimap_run() {
     assert_eq!(shown, "x".repeat(10));
     assert_eq!(runs, vec![(10, red)]);
 }
+
+/// A page over wrapped lines goes the same view lines as single moves, as one cursor-undo entry (rscode#1096 review).
+#[test]
+fn a_page_over_wrapped_lines_is_one_move() {
+    let mut group = editor("aaaa bbbb cccc\nxy", 6);
+    let editor = group.active_mut().unwrap();
+    editor.set_selections(vec![Selection::caret(Position::new(0, 2))]);
+    editor.move_vertically_by(true, false, 2);
+    assert_eq!(editor.selection().head, Position::new(0, 12));
+    assert!(editor.cursor_undo().is_some());
+    assert_eq!(editor.selection().head, Position::new(0, 2));
+    // Past the last view line the cursor stops at the document's end, and the page does not go on from there.
+    editor.move_vertically_by(true, false, 10);
+    assert_eq!(editor.selection().head, Position::new(1, 2));
+}

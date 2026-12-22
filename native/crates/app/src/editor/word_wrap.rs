@@ -636,19 +636,29 @@ impl OpenEditor {
         (moved, if was_at_edge { 0 } else { visible - moved_visible }, moved_end)
     }
 
-    /// `cursorUp`/`cursorDown` with wrapped lines.
-    pub(super) fn move_vertically_in_view(&mut self, down: bool, select: bool) {
+    /// `cursorUp`/`cursorDown` with wrapped lines, by `count` view lines (see `move_vertically_by`).
+    pub(super) fn move_vertically_in_view(&mut self, down: bool, select: bool, count: usize) {
         let mut selections = Vec::new();
         let mut leftovers = Vec::new();
         let mut row_ends = Vec::new();
+        let edge = if down { self.last_shown_position() } else { Position::default() };
         for (index, &selection) in self.selections.iter().enumerate() {
-            let (anchor_leftover, head_leftover) = self.leftover(index);
-            let (from, from_end) = match (select || selection.is_empty(), down) {
-                (true, _) => (selection.head, self.head_at_row_end(index)),
-                (false, false) => (selection.start(), false),
-                (false, true) => (selection.end(), false),
-            };
-            let (head, leftover, row_end) = self.vertical_in_view(from, from_end, head_leftover, down);
+            let (anchor_leftover, mut leftover) = self.leftover(index);
+            let (mut head, mut row_end) = (selection.head, false);
+            for step in 0..count.max(1) {
+                let (from, from_end) = match (step > 0 || select || selection.is_empty(), down) {
+                    (true, _) if step > 0 => (head, row_end),
+                    (true, _) => (selection.head, self.head_at_row_end(index)),
+                    (false, false) => (selection.start(), false),
+                    (false, true) => (selection.end(), false),
+                };
+                let (moved, step_leftover, moved_end) = self.vertical_in_view(from, from_end, leftover, down);
+                let arrived = moved == edge || (moved == head && step > 0);
+                (head, leftover, row_end) = (moved, step_leftover, moved_end);
+                if arrived {
+                    break;
+                }
+            }
             if row_end {
                 row_ends.push(head);
             }

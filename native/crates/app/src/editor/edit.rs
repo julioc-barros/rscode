@@ -276,22 +276,51 @@ impl OpenEditor {
 
     /// `cursorUp`/`cursorDown`: from a selection's start or end, keeping the visible column through short lines.
     pub fn move_vertically(&mut self, down: bool, select: bool) {
+        self.move_vertically_by(down, select, 1);
+    }
+
+    /// `cursorUp`/`cursorDown` by `count` view lines (`cursorPageUp`/`cursorPageDown`): each cursor's whole destination
+    /// is worked out first and the cursors are committed once, so the page is one undo stop and one cursor-undo entry,
+    /// the highlights are refreshed once, and cursors that cross on the way are not merged before they arrive. A page
+    /// stops on reaching the document's edge, which keeps the leftover column for the way back
+    /// (`MoveOperations.down` with a count).
+    // @author Julio | juliocbarros339@gmail.com
+    pub fn move_vertically_by(&mut self, down: bool, select: bool, count: usize) {
         if self.wraps() {
-            return self.move_vertically_in_view(down, select);
+            return self.move_vertically_in_view(down, select, count);
         }
         let tab_size = self.document().indentation.tab_size;
         let hidden = self.folding.hidden().to_vec();
         let injected = self.injected_text.clone();
-        let mut heads_past = (0..self.selections.len()).map(|index| self.head_past_injections(index)).collect::<Vec<_>>().into_iter();
-        self.move_cursors(select, |lines, selection, leftover| {
-            let head_past = heads_past.next().expect("one past count per cursor");
-            let (from, past) = match (select || selection.is_empty(), down) {
-                (true, _) => (selection.head, head_past),
-                (false, false) => (selection.start(), if selection.start() == selection.head { head_past } else { 0 }),
-                (false, true) => (selection.end(), if selection.end() == selection.head { head_past } else { 0 }),
-            };
-            cursor::vertical_over_injections(lines, &injected, &hidden, from, past, leftover, down, tab_size)
-        });
+        let edge = if down { self.last_shown_position() } else { Position::default() };
+        let mut selections = Vec::new();
+        let mut leftovers = Vec::new();
+        for (index, &selection) in self.selections.iter().enumerate() {
+            let (anchor_leftover, mut leftover) = self.leftover(index);
+            let head_past = self.head_past_injections(index);
+            let lines = &self.document().lines;
+            let mut head = selection.head;
+            for step in 0..count.max(1) {
+                // The first step is from the selection's start or end; the next ones from the cursor it left, after the injections going down.
+                let (from, past) = match (step > 0 || select || selection.is_empty(), down) {
+                    (true, _) if step > 0 => (head, if down { usize::MAX } else { 0 }),
+                    (true, _) => (selection.head, head_past),
+                    (false, false) => (selection.start(), if selection.start() == selection.head { head_past } else { 0 }),
+                    (false, true) => (selection.end(), if selection.end() == selection.head { head_past } else { 0 }),
+                };
+                let (moved, step_leftover) = cursor::vertical_over_injections(lines, &injected, &hidden, from, past, leftover, down, tab_size);
+                let moved = folding::shown_position(lines, &hidden, moved, moved > head);
+                leftover = step_leftover;
+                let arrived = moved == edge || moved == head;
+                head = moved;
+                if arrived {
+                    break;
+                }
+            }
+            selections.push(selection.moved(head, select));
+            leftovers.push((if select { anchor_leftover } else { leftover }, leftover));
+        }
+        self.set_cursor_states(selections, leftovers);
         self.set_heads_past_all_injections(down);
     }
 
