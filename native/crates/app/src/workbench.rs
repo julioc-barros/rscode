@@ -572,8 +572,9 @@ pub struct Workbench {
     /// editorOptions.ts `stopRenderingLineAfter` (10000) of the group's code editor; longLinesHelper.ts clears it.
     stop_rendering_line_after: Option<usize>,
     editor_zoom: crate::editor::zoom::EditorZoom,
-    /// windows.ts `getZoomLevel`: the zoom level of this window, None until the first render applies `window.zoomLevel`.
-    window_zoom: Option<f64>,
+    /// windows.ts `getZoomLevel` of each window of the workbench (the main one and the editor windows), by window: an entry
+    /// is made when the window first renders, with `window.zoomLevel` applied after it, and goes with the window.
+    window_zooms: HashMap<gpui::WindowId, f64>,
     middle_scroll: Option<middle_scroll::MiddleScroll>,
     drag_scrolling: Option<drag_scrolling::DragScrolling>,
     smooth_scrolling: Option<smooth_scrolling::SmoothScrolling>,
@@ -737,13 +738,7 @@ impl Render for Workbench {
             self.window_glass = glass;
             window.set_background_appearance(self.theme.window_background());
         }
-        if self.window_zoom.is_none() {
-            self.window_zoom = Some(0.);
-            cx.defer_in(window, |workbench, window, cx| {
-                let level = workbench.setting("window.zoomLevel").as_f64().unwrap_or(0.);
-                workbench.apply_window_zoom(level, window, cx);
-            });
-        }
+        self.start_window_zoom(window, cx);
         // Cursors move and editors switch on many paths; every one of them renders.
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
@@ -1058,7 +1053,7 @@ impl Workbench {
             text_drag: None,
             stop_rendering_line_after: Some(10_000),
             editor_zoom: Default::default(),
-            window_zoom: None,
+            window_zooms: HashMap::new(),
             middle_scroll: None,
             drag_scrolling: None,
             smooth_scrolling: None,

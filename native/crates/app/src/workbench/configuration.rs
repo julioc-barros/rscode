@@ -230,6 +230,9 @@ impl Workbench {
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
         }
+        if affects(change, "window.zoomLevel") {
+            self.window_zoom_setting_changed(cx);
+        }
         if affects(change, super::named_layouts::ENABLED_SETTING) {
             self.named_layouts_enablement_changed(cx);
         }
