@@ -333,7 +333,10 @@ impl Workbench {
             return;
         }
         self.with_code_editor(model_id, |workbench| {
-            let target = match workbench.active_editor_text_at(origin, event.position, window) {
+            // No active editor (it closed since the frame that drew this listener): a move does nothing, as upstream's
+            // hover listeners go with their editor.
+            let Some(text) = workbench.active_editor_text_at(origin, event.position, window) else { return };
+            let target = match text {
                 (line, visible, true) => MouseTarget::Text { line, visible },
                 (_, _, false) => MouseTarget::Other,
             };

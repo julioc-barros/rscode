@@ -314,4 +314,17 @@ fn the_zoom_commands_change_the_window_level_and_the_setting_only_without_zoom_p
     assert_eq!(state(cx), (Some(1.), json!(1.)));
     run("workbench.action.zoomReset", cx);
     assert_eq!(state(cx), (Some(0.), json!(0.)));
+
+// rscode#1501: an input message for a row of an editor closed since its frame found no active editor and panicked,
+// which aborted the app from the window procedure. It is no target now.
+#[gpui::test]
+fn a_position_in_the_text_without_an_active_editor_is_no_target(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "no-active-editor", "text");
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.closeAllEditors", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let at = workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.editors.active().is_none());
+        workbench.active_editor_text_at(gpui::point(gpui::px(0.), gpui::px(0.)), gpui::point(gpui::px(5.), gpui::px(5.)), window)
+    });
+    assert!(at.is_none());
 }

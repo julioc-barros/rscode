@@ -3116,9 +3116,11 @@ impl Workbench {
 
     /// The model line and visible column under `position` in the active editor laid out with its text area at
     /// `origin`, as that line's row takes it (view zones and wrapped segments counted), kept inside the text; and
-    /// whether `position` is on the text, not the margin or below the last line.
-    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, bool) {
-        let editor = self.editors.active().expect("a laid out code editor is active");
+    /// whether `position` is on the text, not the margin or below the last line. `None` when no editor is active: an
+    /// input message can reach a row of an editor closed since its frame, and a panic there aborts the app from the
+    /// window procedure (rscode#1501).
+    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> Option<(usize, f32, bool)> {
+        let editor = self.editors.active()?;
         let metrics = self.editor_metrics(editor, window);
         let x = f32::from(position.x - origin.x) - metrics.content_left();
         let view_line = editor.view_line_at(f32::from(position.y - origin.y) + editor.scroll.top, self.editors.viewport);
@@ -3128,7 +3130,7 @@ impl Workbench {
         let layout = editor.line_layout(segment.line);
         let (start, end) = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
         let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
-        (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
+        Some((segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line))
     }
 
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and
@@ -3138,7 +3140,7 @@ impl Workbench {
         if self.editors.active().is_none() {
             return;
         }
-        let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);
+        let Some((line, visible, _)) = self.active_editor_text_at(origin, event.position, window) else { return };
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
     }

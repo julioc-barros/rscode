@@ -310,6 +310,10 @@ impl HostSync {
                 self.send_tab_operation(group, TAB_CLOSE, index, closed, None);
             }
         }
+        // A tab id is unique to the host: a group that lists one twice for a frame (a click that replaces a preview tab
+        // before the next frame) syncs its first one, as the host cannot hold both (`sent.insert` panicked past the end).
+        let mut seen = std::collections::HashSet::new();
+        let tabs: Vec<Value> = tabs.into_iter().filter(|tab| seen.insert(tab["id"].to_string())).collect();
         for (index, tab) in tabs.iter().enumerate() {
             match sent.iter().position(|old| old["id"] == tab["id"]) {
                 None => {
@@ -1081,6 +1085,22 @@ mod tests {
         let delta = &sent.iter().find(|message| message.method == "$acceptDocumentsAndEditorsDelta").unwrap().args[0];
         assert_eq!(delta["addedDocuments"].as_array().unwrap().len(), 1);
         assert_eq!(delta["addedDocuments"][0]["uri"]["path"], "/w/small.log");
+    }
+
+    /// A group that lists one tab id twice does not panic the sync (an abort of the whole app from the window procedure),
+    /// and the host gets each tab once.
+    #[test]
+    fn a_tab_listed_twice_is_synced_once() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        sync.tabs = vec![(1, Vec::new())];
+        let tab = |id: &str| json!({ "id": id, "label": id });
+        sync.send_group_tabs(1, vec![tab("a"), tab("a"), tab("b")]);
+        assert_eq!(sync.tabs[0].1, vec![tab("a"), tab("b")]);
+        assert_eq!(drain(&receiver).len(), 2);
+        // The same again with the duplicate first moved by an earlier tab.
+        sync.send_group_tabs(1, vec![tab("b"), tab("b"), tab("a")]);
+        assert_eq!(sync.tabs[0].1, vec![tab("b"), tab("a")]);
     }
 
     #[test]
