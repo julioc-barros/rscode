@@ -314,6 +314,7 @@ fn the_zoom_commands_change_the_window_level_and_the_setting_only_without_zoom_p
     assert_eq!(state(cx), (Some(1.), json!(1.)));
     run("workbench.action.zoomReset", cx);
     assert_eq!(state(cx), (Some(0.), json!(0.)));
+}
 
 // rscode#1501: an input message for a row of an editor closed since its frame found no active editor and panicked,
 // which aborted the app from the window procedure. It is no target now.
