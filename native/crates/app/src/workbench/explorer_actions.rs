@@ -491,6 +491,19 @@ impl Workbench {
         }
     }
 
+    /// `update_setting` that answers the error of a write that failed, for a caller that must not go on then.
+    pub(super) fn try_update_setting(&mut self, key: &str, value: Value) -> Result<(), String> {
+        let mut settings = self.settings.lock().unwrap();
+        let change = settings.update_value_derived(key, Some(&value))?;
+        if !change.is_empty() {
+            self.host.send_configuration_change(&settings, &change);
+            if let Some(tree) = &self.folder {
+                tree.invalidate_rows();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn setting(&self, key: &str) -> Value {
         self.settings.lock().unwrap().get_value(Some(key), &Overrides::default()).unwrap_or(Value::Null)
     }

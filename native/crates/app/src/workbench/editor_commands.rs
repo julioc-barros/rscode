@@ -249,14 +249,20 @@ impl Workbench {
         // windowActions.ts `ZoomInAction`, `ZoomOutAction` and `ZoomResetAction`.
         for (id, action) in [("workbench.action.zoomIn", WindowZoom::In), ("workbench.action.zoomOut", WindowZoom::Out), ("workbench.action.zoomReset", WindowZoom::Reset)] {
             self.commands.register(id, move |workbench, _, window, cx| {
-                let current = workbench.window_zoom.unwrap_or(0.);
+                let current = workbench.window_zoom(window);
                 let per_window = workbench.setting("window.zoomPerWindow") != json!(false);
                 if let Some(level) = zoom_target(action, current, per_window, &workbench.setting("window.zoomLevel")) {
-                    // Without `window.zoomPerWindow` the level is the setting, for every window.
+                    // Without `window.zoomPerWindow` the level is the setting, for every window: a write that fails
+                    // leaves the zoom as it is and tells the user.
                     if !per_window {
-                        workbench.update_setting("window.zoomLevel", json!(level));
+                        if let Err(error) = workbench.try_update_setting("window.zoomLevel", json!(level)) {
+                            workbench.notify_error(format!("window.zoomLevel: {error}"));
+                            return Outcome::done();
+                        }
+                        workbench.apply_zoom_to_all_windows(level, cx);
+                    } else {
+                        workbench.apply_window_zoom(level, window, cx);
                     }
-                    workbench.apply_window_zoom(level, window, cx);
                 }
                 Outcome::done()
             });
@@ -778,9 +784,11 @@ enum WindowZoom {
 /// nothing then, vscode#48357). A level is whole; a reset goes to the `window.zoomLevel` default when each window has its
 /// own level, else to 0.
 fn zoom_target(action: WindowZoom, current: f64, per_window: bool, default_level: &Value) -> Option<f64> {
+    // Math.round rounds a half toward +infinity, `f64::round` away from zero: -7.5 is -7, and one step out is -8.
+    let whole = (current + 0.5).floor();
     let level = match action {
-        WindowZoom::In => (current + 1.).round(),
-        WindowZoom::Out => (current - 1.).round(),
+        WindowZoom::In => whole + 1.,
+        WindowZoom::Out => whole - 1.,
         WindowZoom::Reset if per_window => default_level.as_f64().unwrap_or(0.),
         WindowZoom::Reset => 0.,
     };
@@ -791,10 +799,55 @@ impl Workbench {
     /// window.ts `applyZoom`: the level is capped to -8..8 and zooms the window by `zoomLevelToZoomFactor`, 1.2 ^ level.
     pub(super) fn apply_window_zoom(&mut self, level: f64, window: &mut Window, cx: &mut Context<Self>) {
         let level = level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
-        if self.window_zoom != Some(level) {
-            self.window_zoom = Some(level);
+        let id = window.window_handle().window_id();
+        if self.window_zooms.insert(id, level) != Some(level) {
             window.set_ui_zoom(1.2f64.powf(level) as f32, cx);
             cx.notify();
         }
+    }
+
+    /// The zoom level of `window`, 0 before it has rendered.
+    pub(super) fn window_zoom(&self, window: &Window) -> f64 {
+        self.window_zooms.get(&window.window_handle().window_id()).copied().unwrap_or(0.)
+    }
+
+    /// The first render of a window: it starts at level 0 and `window.zoomLevel` is applied after it. Only a change of
+    /// the setting applies it again (`apply_setting_zoom`), so a render never undoes the window's own level.
+    pub(super) fn start_window_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.window_zooms.contains_key(&id) {
+            return;
+        }
+        self.window_zooms.insert(id, 0.);
+        cx.defer_in(window, |workbench, window, cx| {
+            let level = workbench.setting("window.zoomLevel").as_f64().unwrap_or(0.);
+            workbench.apply_window_zoom(level, window, cx);
+        });
+    }
+
+    /// The window is gone: its level goes too.
+    pub(super) fn end_window_zoom(&mut self, window: &Window) {
+        self.window_zooms.remove(&window.window_handle().window_id());
+    }
+
+    /// `window.zoomLevel` changed or was written for every window: all the windows of the workbench go to it.
+    pub(super) fn apply_zoom_to_all_windows(&mut self, level: f64, cx: &mut Context<Self>) {
+        let workbench = cx.entity();
+        let ids: Vec<_> = self.window_zooms.keys().copied().collect();
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                if !ids.contains(&handle.window_id()) {
+                    continue;
+                }
+                let workbench = workbench.clone();
+                let _ = handle.update(cx, move |_, window, cx| workbench.update(cx, |workbench, cx| workbench.apply_window_zoom(level, window, cx)));
+            }
+        });
+    }
+
+    /// `onDidChangeConfiguration` of `window.zoomLevel` (a settings edit): each window goes to the new level.
+    pub(super) fn window_zoom_setting_changed(&mut self, cx: &mut Context<Self>) {
+        let level = self.setting("window.zoomLevel").as_f64().unwrap_or(0.);
+        self.apply_zoom_to_all_windows(level, cx);
     }
 }

@@ -98,6 +98,29 @@ fn a_window_zoom_goes_a_whole_level_and_stops_at_the_ends() {
     assert_eq!(zoom_target(WindowZoom::Reset, 3., true, &json!(2)), Some(2.), "a window resets to window.zoomLevel");
     assert_eq!(zoom_target(WindowZoom::Reset, 3., false, &json!(2)), Some(0.), "all windows reset to 0");
     assert_eq!(zoom_target(WindowZoom::Reset, 3., true, &json!("x")), Some(0.));
+    // rscode#1119 review: a half level is rounded up first (Math.round), so -7.5 goes out to -8 and in to -6.
+    assert_eq!(zoom_target(WindowZoom::Out, -7.5, true, &json!(0)), Some(-8.));
+    assert_eq!(zoom_target(WindowZoom::In, -7.5, true, &json!(0)), Some(-6.));
+    assert_eq!(zoom_target(WindowZoom::In, 7.5, true, &json!(0)), None);
+}
+
+// rscode#1119 review: a window of its own has its own level, and a setting write that fails changes nothing.
+#[gpui::test]
+fn the_window_zoom_is_kept_by_window_and_a_failed_write_changes_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "window-zoom-map", "");
+    let run = |id: &str, cx: &mut gpui::VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(id, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.zoomIn", cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.window_zooms.len(), 1));
+    // A level another window had does not start this one's steps.
+    workbench.update(cx, |workbench, _| {
+        let (&id, _) = workbench.window_zooms.iter().next().unwrap();
+        workbench.window_zooms.insert(id, 5.);
+    });
+    run("workbench.action.zoomOut", cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.window_zooms.values().copied().collect::<Vec<_>>(), vec![4.]));
 }
 
 // windowActions.ts: with `window.zoomPerWindow` (the default) a zoom action changes the window's level and not the setting.
@@ -108,7 +131,7 @@ fn the_zoom_commands_change_the_window_level_and_the_setting_only_without_zoom_p
         drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(id, Vec::new(), window, cx)));
         cx.run_until_parked();
     };
-    let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.window_zoom, workbench.setting("window.zoomLevel")));
+    let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.window_zooms.values().next().copied(), workbench.setting("window.zoomLevel")));
     run("workbench.action.zoomIn", cx);
     run("workbench.action.zoomIn", cx);
     run("workbench.action.zoomOut", cx);

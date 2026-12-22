@@ -56,6 +56,8 @@ pub(crate) struct WindowsWindowState {
     pub(crate) appearance: Cell<WindowAppearance>,
     pub(crate) background_appearance: Cell<WindowBackgroundAppearance>,
     pub(crate) scale_factor: Cell<f32>,
+    /// The UI zoom of this window (1.0 = none): `scale_factor` is the DPI scale times it.
+    pub(crate) ui_zoom: Cell<f32>,
     pub(crate) restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
     pub(crate) callbacks: Callbacks,
@@ -139,7 +141,7 @@ impl WindowsWindowState {
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-            monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_zoom()
+            monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32
         };
         let origin = logical_point(
             client_bounds.origin.x.0 as f32,
@@ -184,6 +186,7 @@ impl WindowsWindowState {
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
+            ui_zoom: Cell::new(1.0),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
             callbacks,
@@ -248,7 +251,8 @@ impl WindowsWindowState {
             calculate_client_rect(
                 placement.rcNormalPosition,
                 &self.border_offset,
-                self.scale_factor.get(),
+                // The geometry a window is saved and restored with is in DPI units, whatever the UI zoom is.
+                dpi_scale(self.scale_factor.get(), self.ui_zoom.get()),
             ),
             placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
         )
@@ -756,10 +760,11 @@ impl PlatformWindow for WindowsWindow {
 
     // UI zoom = the DPI scale times a zoom factor, applied like a DPI change without touching the window.
     fn set_ui_zoom(&self, zoom: f32) {
-        store_ui_zoom(zoom);
+        let zoom = clamp_ui_zoom(zoom);
+        self.state.ui_zoom.set(zoom);
         let hwnd = self.inner.hwnd;
         let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-        let scale = dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_zoom();
+        let scale = dpi / USER_DEFAULT_SCREEN_DPI as f32 * zoom;
         self.state.scale_factor.set(scale);
         #[cfg(feature = "d3d11")]
         gpui_renderer_d3d11::fast::release_tiles(&mut self.state.renderer.borrow_mut());
@@ -2070,13 +2075,44 @@ mod tests {
     }
 }
 
-// The UI zoom factor shared by the windows (f32 bits).
-static UI_ZOOM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+/// The UI zoom factors window.ts allows are 1.2 ^ -8 (about 0.2326) to 1.2 ^ 8 (about 4.3).
+const MIN_UI_ZOOM: f32 = 0.2;
+const MAX_UI_ZOOM: f32 = 5.0;
 
-pub(crate) fn ui_zoom() -> f32 {
-    f32::from_bits(UI_ZOOM_BITS.load(std::sync::atomic::Ordering::Relaxed))
+fn clamp_ui_zoom(zoom: f32) -> f32 {
+    zoom.clamp(MIN_UI_ZOOM, MAX_UI_ZOOM)
 }
 
-fn store_ui_zoom(zoom: f32) {
-    UI_ZOOM_BITS.store(zoom.clamp(0.25, 5.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+/// The scale of a window without its UI zoom: what the saved and restored geometry is in.
+fn dpi_scale(scale_factor: f32, ui_zoom: f32) -> f32 {
+    scale_factor / ui_zoom
+}
+
+#[cfg(test)]
+mod ui_zoom_tests {
+    use super::{WindowBorderOffset, calculate_client_rect, clamp_ui_zoom, dpi_scale};
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn every_window_zoom_level_keeps_its_factor() {
+        for level in -8..=8 {
+            let factor = 1.2f32.powi(level);
+            assert_eq!(clamp_ui_zoom(factor), factor, "level {level}");
+        }
+    }
+
+    /// rscode#1119 review: a 1200-pixel window zoomed to 1.2 is saved as 1200 and restored as 1200 (restore_bounds scales
+    /// by the DPI only), not as 1000.
+    #[test]
+    fn saved_geometry_does_not_depend_on_the_ui_zoom() {
+        let (dpi, zoom) = (1.0f32, 1.2f32);
+        let scale = dpi * zoom;
+        let rect = RECT { left: 0, top: 0, right: 1200, bottom: 800 };
+        let offset = WindowBorderOffset::default();
+        let saved = calculate_client_rect(rect, &offset, dpi_scale(scale, zoom));
+        assert_eq!(saved.size.width.as_f32(), 1200.0);
+        assert_eq!(saved.to_device_pixels(dpi).size.width.0, 1200);
+        // The same window without zoom is saved the same.
+        assert_eq!(calculate_client_rect(rect, &offset, dpi_scale(dpi, 1.0)), saved);
+    }
 }

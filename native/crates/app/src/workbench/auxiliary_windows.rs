@@ -307,8 +307,9 @@ impl Workbench {
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
             let opened = cx.open_window_sync(options, |window, cx| {
                 let closing = workbench.clone();
-                window.on_window_should_close(cx, move |_, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     let _ = closing.update(cx, |workbench, cx| {
+                        workbench.end_window_zoom(window);
                         // The window is closing: nothing closes it again.
                         if let Some(state) = workbench.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) {
                             state.handle = None;
@@ -454,6 +455,7 @@ impl Workbench {
     fn auxiliary_window_contents(&mut self, part: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.auxiliary_windows.windows.iter().find(|state| state.part == part) else { return div().into_any_element() };
         state.bounds.set(window.bounds());
+        self.start_window_zoom(window, cx);
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
         self.sync_editors(cx);
         let viewport = window.viewport_size();
