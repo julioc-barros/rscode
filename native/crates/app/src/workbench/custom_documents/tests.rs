@@ -951,3 +951,23 @@ fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppCo
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// "Restart Extensions": the new host's extension registers its custom editor view type again. The old registration of the same
+/// extension does not stop it (TOTVS tds.patchView failed with "Provider for tds.patchView already registered" and the extension
+/// did not come back); another extension's registration still does.
+#[gpui::test]
+fn an_extension_registers_its_custom_editor_view_type_again_after_a_host_restart(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let register = |extension: &str, cx: &mut VisualTestContext| {
+        let args = [json!({ "id": extension, "location": { "scheme": "file", "path": "/ext" } }), json!(VIEW_TYPE), json!({}), json!({}), json!(false), json!(false)];
+        match workbench.update_in(cx, |workbench, window, cx| workbench.handle_custom_editors_request("$registerCustomEditorProvider", &args, window, cx)) {
+            crate::commands::Outcome::Ready(result) => result,
+            crate::commands::Outcome::Pending(_) => panic!("answers at once"),
+        }
+    };
+    assert!(register("port.test", cx).is_ok());
+    assert!(register("port.test", cx).is_ok(), "the same extension again, from the restarted host");
+    let error = register("port.other", cx).unwrap_err();
+    assert!(error["message"].as_str().unwrap().contains("already registered"));
+}

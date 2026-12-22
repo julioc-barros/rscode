@@ -174,7 +174,10 @@ impl Workbench {
         let view_type = arg(1).as_str().unwrap_or_default().to_owned();
         match method {
             "$registerTextEditorProvider" | "$registerCustomEditorProvider" => {
-                if self.webview_panels.custom_editors.providers.contains_key(&view_type) {
+                // The host's registrations outlive it (stop_extension_host does not drop them), so the same extension
+                // registering its view type again, as it does when "Restart Extensions" activates it in the new host,
+                // takes the place of its old registration; another extension's is a conflict.
+                if self.webview_panels.custom_editors.providers.get(&view_type).is_some_and(|provider| provider.extension["id"] != arg(0)["id"]) {
                     return Outcome::Ready(Err(serialized_error(&format!("Provider for {view_type} already registered"))));
                 }
                 let capabilities = arg(3);
