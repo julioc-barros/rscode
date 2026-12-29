@@ -1755,7 +1755,7 @@ mod missing_glyph_tests {
     }
 }
 
-// #KROPNEUS: like Chromium without subpixel positioning (VS Code on Windows), every glyph advance is a whole number
+// like Chromium without subpixel positioning (VS Code on Windows), every glyph advance is a whole number
 // of device pixels, so the editor's character cell is as wide as VS Code's. 0 turns it off.
 static ADVANCE_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 

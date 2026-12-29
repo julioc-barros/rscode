@@ -1569,7 +1569,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             }
         } else {
             let face_info = &context.text_system.fonts[font_id.0].face_info;
-            // #KROPNEUS: whole-pixel advances only for monospace (editor) fonts; proportional UI text keeps its metrics.
+            // whole-pixel advances only for monospace (editor) fonts; proportional UI text keeps its metrics.
             let round_advances = unsafe { context.text_system.fonts[font_id.0].font_face.IsMonospacedFont() }.as_bool();
             let glyph_ids = unsafe {
                 slice_from_nullable(
