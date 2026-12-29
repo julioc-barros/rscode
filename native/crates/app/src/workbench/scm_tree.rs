@@ -82,7 +82,7 @@ impl Workbench {
             None => crate::quick_input::path_label(&folder, None),
         };
         let hover = self.hover_target(gpui::SharedString::from(format!("{id}-hover")), super::hover::HoverContent::Text(title), super::hover::HoverOptions::mouse());
-        let actions = self.scm_inline_actions_row(hovered, || self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, self.scm_action_args(&row_key), foreground, cx));
+        let actions = self.scm_inline_actions_row(hovered, || self.scm_row_actions(MenuId::ScmResourceFolderContext, &context, &row_key, foreground, cx));
         let selector = id.to_string();
         // iconLabel.ts with a compressed label array: the folder segments joined by a half-opaque `/` with 2px on
         // each side (iconlabel.css `.label-separator`).
@@ -119,7 +119,7 @@ impl Workbench {
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
-                if workbench.scm_selection_click(&row_key, event.modifiers(), cx) {
+                if workbench.scm_selection_click(&row_key, event.modifiers(), false, cx) {
                     return;
                 }
                 // `selected` holds no folder, so the selection alone keeps the clicked one.
@@ -148,7 +148,7 @@ impl Workbench {
     }
 
     /// `RepositoryPaneActionRunner.runAction`: a folder's resources. It reads every change of the group, so a row asks
-    /// for them when its actions show or its menu opens, not in each frame.
+    /// for them when an action runs or its menu opens, not while it draws.
     pub(super) fn folder_args(provider: &Provider, group: &Group, folder: &Path) -> Vec<Value> {
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         folder_resources(folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect()
@@ -259,7 +259,7 @@ pub fn visible_rows<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> boo
     })
 }
 
-fn resource_path(resource: &Resource) -> PathBuf {
+pub(super) fn resource_path(resource: &Resource) -> PathBuf {
     super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default()
 }
 
