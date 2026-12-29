@@ -116,7 +116,7 @@ enum RowKind {
 
 /// listWidget.ts `changeSelection` with Shift: the range from the anchor to the clicked row, in place of the run of
 /// selected rows the anchor is in.
-fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<usize> {
+pub(super) fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<usize> {
     let selected = |index: usize| index == anchor || selection.contains(&index);
     let first = (0..=anchor).rev().take_while(|index| selected(*index)).last().unwrap_or(anchor);
     let last = (anchor..).take_while(|index| selected(*index)).last().unwrap_or(anchor);
