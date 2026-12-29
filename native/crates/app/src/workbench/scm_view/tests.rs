@@ -1612,6 +1612,33 @@ fn scm_changes_take_shift_and_modifier_clicks(cx: &mut TestAppContext) {
     assert_eq!((selected(cx), opened()), (vec![22], 1));
 }
 
+/// A splice takes the rows it removes out of the selection: a folder that fills again does not come back selected.
+#[gpui::test]
+fn scm_changes_selection_drops_a_folder_that_empties(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-multi-select-prune", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let resources = [modified(1, "src/x.rs"), modified(2, "src/y.rs"), modified(3, "z.rs")];
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    click(cx, "scm-folder-0-1-src", gpui::Modifiers::none());
+    click(cx, "scm-resource-0-1-3", gpui::Modifiers { shift: true, ..Default::default() });
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        // The files under `src` go, then a new one comes.
+        drop(workbench.handle_scm_request("$spliceResourceStates", &[json!(0), json!([[1, [[0, 2, []]]]])], window, cx));
+        drop(workbench.handle_scm_request("$spliceResourceStates", &[json!(0), json!([[1, [[0, 0, [modified(4, "src/new.rs")]]]]])], window, cx));
+    });
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(action_resources(workbench, 1, ScmRowKind::Resource(3)), [3]);
+        assert_eq!(selected_resources(workbench), [3]);
+    });
+}
+
 /// `ResourceTree.collect`: a selected folder stands for its resources, hidden ones included.
 #[gpui::test]
 fn scm_changes_selection_takes_a_folders_resources(cx: &mut TestAppContext) {
