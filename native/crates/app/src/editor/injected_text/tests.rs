@@ -340,3 +340,17 @@ fn moving_down_twice_at_a_shaped_document_end_resets_the_preferred_column() {
     editor.move_vertically(false, false, 1);
     assert_eq!(editor.selection().head, Position::new(0, 1));
 }
+
+/// A layout takes time in proportion to its line, and every frame and cursor move asks for it: a very long line is
+/// laid out once, until the line or what is drawn between its chars changes.
+#[test]
+fn a_very_long_line_is_laid_out_once_until_it_changes() {
+    let mut editor = crate::editor::edit::tests::editor(&"a".repeat(200_000), "\n");
+    let first = editor.line_layout(0);
+    assert_eq!(editor.line_layout(0).visible.as_ptr(), first.visible.as_ptr(), "laid out again");
+    let hint = InjectedText { position: Position::new(0, 0), columns: 3., content: "abc".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    assert_eq!(editor.line_layout(0).x(1), 4.);
+    editor.type_text("b");
+    assert_eq!(editor.line_layout(0).len(), 200_001);
+}
