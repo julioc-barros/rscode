@@ -136,6 +136,22 @@ pub struct InjectedText {
 
 const MAX_SHAPED_LINES: usize = 512;
 
+/// A line of this many bytes keeps its layout: building one takes time in proportion to the line, and every frame and
+/// cursor move asks for it.
+const LONG_LINE_BYTES: usize = 100_000;
+
+/// What a long line's layout was built from.
+#[derive(Clone, Debug, PartialEq)]
+struct LayoutKey {
+    model_version: u32,
+    text_len: usize,
+    tab_size: usize,
+    injection_signature: u64,
+    hidden: Vec<Range<usize>>,
+    /// The shaped `text_x` the layout holds, which keeps this address its own.
+    shaped: Option<*const f32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct ShapedLineEntry {
     model_version: u32,
@@ -151,6 +167,7 @@ pub struct ShapedLineCache {
     active_font_key: u64,
     active_stop_after: Option<usize>,
     entries: HashMap<usize, ShapedLineEntry>,
+    long_layouts: HashMap<usize, (LayoutKey, LineLayout)>,
 }
 
 impl ShapedLineCache {
@@ -158,7 +175,7 @@ impl ShapedLineCache {
         if (self.active_font_key, self.active_stop_after) != (font_key, stop_after) {
             self.active_font_key = font_key;
             self.active_stop_after = stop_after;
-            self.entries.clear();
+            self.clear();
         }
     }
 
@@ -187,13 +204,28 @@ impl ShapedLineCache {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.long_layouts.clear();
     }
 
     pub fn invalidate_line(&mut self, line: usize) {
         self.entries.remove(&line);
+        self.long_layouts.remove(&line);
+    }
+
+    fn long_layout(&self, line: usize, key: &LayoutKey) -> Option<LineLayout> {
+        self.long_layouts.get(&line).filter(|(built_from, _)| built_from == key).map(|(_, layout)| layout.clone())
+    }
+
+    fn keep_long_layout(&mut self, line: usize, key: LayoutKey, layout: LineLayout) {
+        if self.long_layouts.len() >= MAX_SHAPED_LINES && !self.long_layouts.contains_key(&line) {
+            self.long_layouts.clear();
+        }
+        self.long_layouts.insert(line, (key, layout));
     }
 
     pub(crate) fn lines_replaced(&mut self, changes: &[LineChange]) {
+        // A new version of the model: no long layout answers for it.
+        self.long_layouts.clear();
         if self.entries.is_empty() {
             return;
         }
@@ -251,11 +283,11 @@ pub struct LineLayout {
     /// The x in columns of each char boundary without the injections (`column_x`), `len + 1` entries.
     text_x: Rc<[f32]>,
     /// The visible column each char starts at, the injected chars before it counted (`_renderLine`'s `visibleColumn`).
-    visible: Vec<usize>,
+    visible: Rc<Vec<usize>>,
     /// (char column, width, width of its last char) of each injection, by column.
     injections: Vec<(usize, f32, f32)>,
     /// Valid cursor char stops at grapheme cluster boundaries (`0..=len`), empty when every char is 1 cluster.
-    grapheme_stops: Vec<usize>,
+    grapheme_stops: Rc<Vec<usize>>,
     /// The char columns a decoration hides, by column and apart: they take no width, their tab stops still count.
     hidden: Vec<Range<usize>>,
 }
@@ -291,7 +323,7 @@ impl LineLayout {
         }
         let text_x = shaped.unwrap_or_else(|| Rc::from(unshaped));
         let grapheme_stops = grapheme_stops(text);
-        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, content)| (column, width, width / content.chars().count().max(1) as f32)).collect(), grapheme_stops, hidden: Vec::new() }
+        LineLayout { text_x, visible: Rc::new(visible_at), injections: injections.into_iter().map(|(column, width, content)| (column, width, width / content.chars().count().max(1) as f32)).collect(), grapheme_stops: Rc::new(grapheme_stops), hidden: Vec::new() }
     }
 
     /// The visible column char `column` starts at, the injected chars before it counted.
@@ -658,8 +690,24 @@ impl OpenEditor {
         };
         let text = &document.lines[line];
         let tab_size = document.indentation.tab_size;
+        let hidden = self.hidden_text_on(line);
+        let key = (text.len() >= LONG_LINE_BYTES).then(|| LayoutKey {
+            model_version: self.text_model().version_id,
+            text_len: text.len(),
+            tab_size,
+            injection_signature: injection_signature(self.injected_text_on(line), splits),
+            hidden: hidden.clone(),
+            shaped: shaped.as_ref().map(|shaped| Rc::as_ptr(shaped).cast::<f32>()),
+        });
+        if let Some(layout) = key.as_ref().and_then(|key| self.shaped_lines.borrow().long_layout(line, key)) {
+            return layout;
+        }
         let injections = self.injected_text_on(line).iter().enumerate().map(|(index, injection)| (injection.position.column, columns(index, injection), injection.content.as_str()));
-        LineLayout::with_text_x(text, tab_size, shaped, injections).hiding(self.hidden_text_on(line))
+        let layout = LineLayout::with_text_x(text, tab_size, shaped, injections).hiding(hidden);
+        if let Some(key) = key {
+            self.shaped_lines.borrow_mut().keep_long_layout(line, key, layout.clone());
+        }
+        layout
     }
 
     /// `changeDecorations` of one owner's injected text: replaces what it injected before; the lines with
