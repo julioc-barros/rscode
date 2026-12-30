@@ -268,6 +268,11 @@ pub fn selection_highlight_query(find: &FindController, editor: &OpenEditor, con
     let session = match &find.multicursor {
         Some(session) => session,
         None => {
+            // An empty selection makes a session with a `currentMatch`, which highlights nothing below. Its word is
+            // not looked for: that reads the whole line, on every render.
+            if selection.is_empty() && !is_find_widget_search(find, context) {
+                return None;
+            }
             if editor.selections.len() > 1 && !selections_contain_same_text(editor, state.match_case) {
                 return None;
             }
