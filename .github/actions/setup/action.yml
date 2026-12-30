@@ -96,10 +96,12 @@ runs:
       with:
         path: ${{ runner.temp }}/zig-0.17.1
         key: ${{ steps.zig.outputs.cache-primary-key }}
-    # Windows keeps Zig's global cache in %LOCALAPPDATA%, not where the script writes.
-    - if: runner.os != 'Windows'
-      shell: bash
-      run: port/tools/build/fetch-ghostty-zig-packages
+    # Zig 0.17.1 crashes fetching these during a cold `zig build` (issue 140). Windows keeps Zig's global cache in
+    # %LOCALAPPDATA%, not where the script writes by itself.
+    - shell: bash
+      run: |
+        if [[ $RUNNER_OS == Windows ]]; then export ZIG_GLOBAL_CACHE_DIR="$(cygpath -u "$LOCALAPPDATA")/zig"; fi
+        port/tools/build/fetch-ghostty-zig-packages
     # Saved from main only, as longbridge/gpui-component's CI does: PR caches scoped to their ref would evict main's.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
