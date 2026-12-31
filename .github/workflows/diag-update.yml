@@ -1,0 +1,99 @@
+name: Diag update step
+
+# Throwaway: runs only the in-place update check of windows.yml against the app of a build that passed it, under a
+# watchdog that ends it before the runner starves, so the logs survive.
+on:
+  push:
+    branches: [diag/update-step]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUN: '52646073295'
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.eol lf && git config --global core.longpaths true
+        shell: bash
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: the app of that build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --branch 1.151.0 --depth 1 --filter=blob:none --sparse https://github.com/microsoft/vscode upstream
+          git -C upstream sparse-checkout set build/win32
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n win32-x64 -D native/target
+          ls native/target
+          7z x -y -bso0 -onative/target/RSCode-win32-x64 native/target/RSCode-*-win32-x64.zip
+          [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]] || choco install innosetup -y --no-progress > /dev/null
+          echo 'C:\Program Files (x86)\Inno Setup 6' >> "$GITHUB_PATH"
+      - name: update the user setup in place, watched
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          (Get-Process -Id $PID).PriorityClass = 'High'
+          $log = "$env:RUNNER_TEMP\diag-child.log"
+          $child = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'port/tools/windows/diag-update.ps1' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
+          $null = $child.Handle
+          $start = Get-Date
+          $seen = 0
+          $stopped = $false
+          function Show-New {
+            $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $script:seen) {
+              $lines[$script:seen..($lines.Count - 1)] | ForEach-Object { Write-Host "  > $_" }
+              $script:seen = $lines.Count
+            }
+          }
+          while (-not $child.HasExited) {
+            Start-Sleep 15
+            $t = [int]((Get-Date) - $start).TotalSeconds
+            $os = Get-CimInstance Win32_OperatingSystem
+            $free = [int]($os.FreePhysicalMemory / 1024)
+            $virtual = [int]($os.FreeVirtualMemory / 1024)
+            $top = Get-Process | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 5 |
+              ForEach-Object { '{0}({1}) {2}MB cpu={3}' -f $_.Name, $_.Id, [int]($_.PrivateMemorySize64 / 1MB), [int]$_.CPU }
+            Write-Host "[t+${t}s] free=${free}MB virtual=${virtual}MB | $($top -join '; ')"
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'rscode*' -or $_.Name -eq 'bun.exe' -or $_.Name -like 'unins*' } |
+              ForEach-Object { Write-Host "    $($_.ProcessId) <- $($_.ParentProcessId) $($_.Name) $("$($_.CommandLine)" -replace '\s+', ' ')" }
+            Show-New
+            if ($t -gt 720 -or $free -lt 1500) {
+              Write-Host "::error::watchdog: ending the update check at t+${t}s with ${free}MB free"
+              $stopped = $true
+              break
+            }
+          }
+          if ($stopped) {
+            taskkill /PID $child.Id /T /F
+            Get-Process | Where-Object { $_.Name -like 'rscode*' -or $_.Name -eq 'bun' -or $_.Name -like 'unins*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          Show-New
+          Get-Content "$log.err" -ErrorAction SilentlyContinue | Select-Object -Last 40
+          if ($stopped) { exit 1 }
+          exit $child.ExitCode
+      - name: keep the logs
+        if: always()
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\diag-logs"
+          Copy-Item "$env:RUNNER_TEMP\diag-child.log*", "$env:RUNNER_TEMP\update.log*" $out -ErrorAction SilentlyContinue
+          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' -ErrorAction SilentlyContinue | Copy-Item -Destination $out
+          if (Test-Path "$env:APPDATA\RSCode\logs") { Copy-Item "$env:APPDATA\RSCode\logs" "$out\app-logs" -Recurse }
+          if (Test-Path "$env:RUNNER_TEMP\update-data\logs") { Copy-Item "$env:RUNNER_TEMP\update-data\logs" "$out\update-data-logs" -Recurse }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: diag-logs
+          path: ${{ runner.temp }}/diag-logs
+          retention-days: 7
+          if-no-files-found: warn
