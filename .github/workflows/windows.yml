@@ -80,6 +80,16 @@ jobs:
           fi
           bun port/tools/windows/user-setup
           bun port/tools/windows/user-setup system
+      # Before the checks that install it: a runner lost during them keeps no later step.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-x64-early
+          path: |
+            native/target/RSCode-*-win32-x64.zip
+            native/target/RSCodeUserSetup-x64-*.exe
+            native/target/RSCodeSystemSetup-x64-*.exe
+            native/target/win32-x64*.json
+          if-no-files-found: error
       - name: install and remove both scopes independently
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -122,53 +132,68 @@ jobs:
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the user PATH entry' }
       # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
-      - name: update the user setup in place
+      - name: update the user setup in place, watched
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        timeout-minutes: 20
         shell: pwsh
         run: |
-          $arch = 'x64'
-          $release = (Get-Content port/product.json | ConvertFrom-Json).release
-          $env:OUT = "$env:RUNNER_TEMP\update-base"; $env:RELEASE = $release - 1; $env:UPDATE_URL = 'http://127.0.0.1:47321'
-          bun port/tools/windows/user-setup
-          if ($LASTEXITCODE) { throw 'the lower release setup failed' }
-          Remove-Item Env:OUT, Env:RELEASE, Env:UPDATE_URL
-          $feed = "$env:RUNNER_TEMP\update-feed"
-          New-Item -ItemType Directory -Force "$feed\latest\download", "$feed\download\pre-release" | Out-Null
-          Copy-Item (Get-Item native/target/RSCodeUserSetup-$arch-*.exe).FullName "$feed\setup.exe"
-          $entry = Get-Content "native/target/win32-$arch-user-prerelease.json" | ConvertFrom-Json
-          $entry.url = 'http://127.0.0.1:47321/setup.exe'
-          $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
-          $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
-          $server = Start-Process bun -ArgumentList 'port/tools/release/update-feed', $feed, '47321' -PassThru -NoNewWindow
-          $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
-          $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
-          if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }
-          $app = "$env:LOCALAPPDATA\Programs\RSCode"
-          $installed = { try { (Get-Content "$app\resources\app\product.json" -Raw | ConvertFrom-Json).release } catch { $null } }
-          if ((& $installed) -ne $release - 1) { throw "installed release $(& $installed), not $($release - 1)" }
-          Write-Host "installed release $(& $installed), starting the update"
-          $tests = "$PWD\port\fixtures\extensions\update-tests"
-          $log = "$env:RUNNER_TEMP\update.log"
-          $run = Start-Process "$app\rscode.exe" -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList `
-            '--user-data-dir', "$env:RUNNER_TEMP\update-data", '--skip-welcome', "--extensionDevelopmentPath=`"$tests`"", "--extensionTestsPath=`"$tests\tests`""
-          $exited = $run.WaitForExit(300000)
-          Get-Content $log, "$log.err" | Select-String '\[update\]|error' | Select-Object -Last 40
-          # The setup's `runcode` task starts the new release once installed: its window is the update's end.
-          $relaunched = $null
-          for ($i = 0; $exited -and $i -lt 300 -and -not $relaunched; $i++) {
-            Start-Sleep 1
-            $relaunched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }
+          (Get-Process -Id $PID).PriorityClass = 'High'
+          $log = "$env:RUNNER_TEMP\diag-child.log"
+          $child = Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'port/tools/windows/diag-update.ps1' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
+          $null = $child.Handle
+          $start = Get-Date
+          $seen = 0
+          $stopped = $false
+          function Show-New {
+            $lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+            if ($lines.Count -gt $script:seen) {
+              $lines[$script:seen..($lines.Count - 1)] | ForEach-Object { Write-Host "  > $_" }
+              $script:seen = $lines.Count
+            }
           }
-          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 15
-          Write-Host "relaunched: $($relaunched.Path), installed release $(& $installed)"
-          Get-Process | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force
-          Stop-Process $server
-          if (-not $exited) { throw 'the app did not restart to update in 5 minutes' }
-          if (-not $relaunched) { throw 'the setup did not start the new release in 5 minutes' }
-          if ((& $installed) -ne $release) { throw "the update left release $(& $installed), not $release" }
-          $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
-          if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
+          while (-not $child.HasExited) {
+            Start-Sleep 15
+            $t = [int]((Get-Date) - $start).TotalSeconds
+            $os = Get-CimInstance Win32_OperatingSystem
+            $free = [int]($os.FreePhysicalMemory / 1024)
+            $virtual = [int]($os.FreeVirtualMemory / 1024)
+            $top = Get-Process | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 5 |
+              ForEach-Object { '{0}({1}) {2}MB cpu={3}' -f $_.Name, $_.Id, [int]($_.PrivateMemorySize64 / 1MB), [int]$_.CPU }
+            Write-Host "[t+${t}s] free=${free}MB virtual=${virtual}MB | $($top -join '; ')"
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'rscode*' -or $_.Name -eq 'bun.exe' -or $_.Name -like 'unins*' } |
+              ForEach-Object { Write-Host "    $($_.ProcessId) <- $($_.ParentProcessId) $($_.Name) $("$($_.CommandLine)" -replace '\s+', ' ')" }
+            Show-New
+            if ($t -gt 720 -or $free -lt 1500) {
+              Write-Host "::error::watchdog: ending the update check at t+${t}s with ${free}MB free"
+              $stopped = $true
+              break
+            }
+          }
+          if ($stopped) {
+            taskkill /PID $child.Id /T /F
+            Get-Process | Where-Object { $_.Name -like 'rscode*' -or $_.Name -eq 'bun' -or $_.Name -like 'unins*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          Show-New
+          Get-Content "$log.err" -ErrorAction SilentlyContinue | Select-Object -Last 40
+          if ($stopped) { exit 1 }
+          exit $child.ExitCode
+      - name: keep the logs
+        if: always()
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\diag-logs"
+          Copy-Item "$env:RUNNER_TEMP\diag-child.log*", "$env:RUNNER_TEMP\update.log*" $out -ErrorAction SilentlyContinue
+          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' -ErrorAction SilentlyContinue | Copy-Item -Destination $out
+          if (Test-Path "$env:APPDATA\RSCode\logs") { Copy-Item "$env:APPDATA\RSCode\logs" "$out\app-logs" -Recurse }
+          if (Test-Path "$env:RUNNER_TEMP\update-data\logs") { Copy-Item "$env:RUNNER_TEMP\update-data\logs" "$out\update-data-logs" -Recurse }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: diag-logs
+          path: ${{ runner.temp }}/diag-logs
+          retention-days: 7
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() && (inputs.release || github.ref_type == 'tag')
         with:
