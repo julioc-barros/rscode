@@ -591,6 +591,7 @@ pub fn pattern_word_bytes(pattern: &onig::Regex, line: &str) -> Vec<Range<usize>
 thread_local! {
     /// How many times `word_occurrences` scanned a document on this thread.
     pub(crate) static OCCURRENCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OCCURRENCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whole-word, case-sensitive occurrences of `word` in char ranges, as `TextualDocumentHighlightProvider` finds them.
@@ -608,6 +609,8 @@ pub fn word_occurrences(lines: &[String], word: &str) -> Vec<(usize, Range<usize
         let (mut counted, mut column) = (0, 0);
         let mut from = 0;
         while let Some(offset) = line[from..].find(word) {
+            #[cfg(test)]
+            OCCURRENCE_VISITS.with(|visits| visits.set(visits.get() + 1));
             let start = from + offset;
             // textModelSearch.ts `Searcher.next`: the next search starts where this match ends, also when the match
             // is rejected, so a long run of the word's chars is read once.
@@ -2392,9 +2395,9 @@ mod tests {
     #[test]
     fn scans_a_long_run_of_one_word_char_once() {
         let text = lines(&"\0".repeat(4_000_000));
-        let start = std::time::Instant::now();
+        let before = OCCURRENCE_VISITS.get();
         assert!(word_occurrences(&text, &"\0".repeat(500)).is_empty());
-        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        assert_eq!(OCCURRENCE_VISITS.get() - before, 8_000);
     }
 
     #[test]
