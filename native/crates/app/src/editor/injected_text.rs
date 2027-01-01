@@ -139,6 +139,9 @@ const MAX_SHAPED_LINES: usize = 512;
 /// A line of this many bytes keeps its layout: building one takes time in proportion to the line, and every frame and
 /// cursor move asks for it.
 const LONG_LINE_BYTES: usize = 100_000;
+/// Keep room for a four-million-character ASCII line without retaining hundreds of
+/// megabytes of columns when scrolling through a file full of long lines.
+const LONG_LAYOUT_BYTES: usize = 64 * 1024 * 1024;
 
 /// What a long line's layout was built from.
 #[derive(Clone, Debug, PartialEq)]
@@ -217,7 +220,19 @@ impl ShapedLineCache {
     }
 
     fn keep_long_layout(&mut self, line: usize, key: LayoutKey, layout: LineLayout) {
-        if self.long_layouts.len() >= MAX_SHAPED_LINES && !self.long_layouts.contains_key(&line) {
+        self.keep_layout_with_budget(line, key, layout, LONG_LAYOUT_BYTES);
+    }
+
+    fn keep_layout_with_budget(&mut self, line: usize, key: LayoutKey, layout: LineLayout, budget: usize) {
+        self.long_layouts.remove(&line);
+        let bytes = layout.buffer_bytes(&key);
+        if bytes > budget {
+            return;
+        }
+        // Only on a miss. The count cap also bounds the cost of summing the retained buffers.
+        if self.long_layouts.len() >= MAX_SHAPED_LINES
+            || self.long_layouts.values().map(|(key, layout)| layout.buffer_bytes(key)).sum::<usize>() > budget - bytes
+        {
             self.long_layouts.clear();
         }
         self.long_layouts.insert(line, (key, layout));
@@ -293,6 +308,13 @@ pub struct LineLayout {
 }
 
 impl LineLayout {
+    fn buffer_bytes(&self, key: &LayoutKey) -> usize {
+        std::mem::size_of_val(self.text_x.as_ref())
+            + (self.visible.capacity() + self.grapheme_stops.capacity()) * size_of::<usize>()
+            + self.injections.capacity() * size_of::<(usize, f32, f32)>()
+            + (self.hidden.capacity() + key.hidden.capacity()) * size_of::<Range<usize>>()
+    }
+
     /// `injections` are (char column, width, content) by column.
     pub fn new<'a>(text: &str, tab_size: usize, injections: impl IntoIterator<Item = (usize, f32, &'a str)>) -> Self {
         Self::with_text_x(text, tab_size, None, injections)
